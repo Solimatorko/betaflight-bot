@@ -524,7 +524,8 @@ osd_unittest_DEFINES := \
 		USE_OSD= \
 		USE_GPS= \
 		USE_RTC_TIME= \
-		USE_ADC_INTERNAL=
+		USE_ADC_INTERNAL= \
+		ENABLE_OPTICALFLOW_TELEMETRY=1
 
 link_quality_unittest_SRC := \
 		$(USER_DIR)/osd/osd.c \
@@ -733,6 +734,7 @@ telemetry_crsf_unittest_SRC := \
 telemetry_crsf_unittest_DEFINES := \
 		FLASH_SIZE=128 \
 		USE_POSITION_HOLD \
+		ENABLE_OPTICALFLOW_TELEMETRY=1 \
 		__TARGET__="TEST" \
 		__REVISION__="revision"
 
@@ -953,7 +955,8 @@ position_estimator_unittest_DEFINES := \
 		USE_GPS= \
 		USE_BARO= \
 		USE_RANGEFINDER= \
-		USE_OPTICALFLOW=
+		USE_OPTICALFLOW= \
+		ENABLE_OPTICALFLOW_TELEMETRY=1
 
 position_nav_unittest_SRC := \
 		$(USER_DIR)/flight/position_nav.c \

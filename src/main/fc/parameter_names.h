@@ -271,6 +271,9 @@
 #define PARAM_NAME_OSD_NAV_MAP_CENTRE "osd_nav_map_centre"
 #define PARAM_NAME_OSD_NAV_MAP_MIN_SCALE_M "osd_nav_map_min_scale_m"
 
+// Optical flow position source OSD element
+#define PARAM_NAME_OSD_POS_SOURCE_POS "osd_pos_source_pos"
+
 // Phase 3: L1 Nonlinear Guidance
 #define PARAM_NAME_AP_L1_ENABLE "ap_l1_enable"
 #define PARAM_NAME_AP_L1_PERIOD "ap_l1_period"

@@ -243,6 +243,10 @@ typedef enum {
     OSD_AIRSPEED,
 #endif
 
+#if ENABLE_OPTICALFLOW_TELEMETRY
+    OSD_POSITION_SOURCE,        // XY position source in use (GPS / optical flow) and optical flow quality
+#endif
+
     OSD_ITEM_COUNT // MUST BE LAST
 } osd_items_e;
 

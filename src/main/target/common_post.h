@@ -1027,6 +1027,19 @@ extern struct linker_symbol __fontdata_end;
 #define USE_OSD_NAV_MAP
 #endif
 
+// Optical flow status for the pilot: the CRSF optical flow / rangefinder telemetry
+// frame and the position source OSD element. Optical flow drivers also bring in
+// their rangefinder (see above), so USE_OPTICALFLOW is the only dependency.
+#if !defined(ENABLE_OPTICALFLOW_TELEMETRY)
+#if defined(USE_OPTICALFLOW)
+#define ENABLE_OPTICALFLOW_TELEMETRY 1
+#else
+#define ENABLE_OPTICALFLOW_TELEMETRY 0
+#endif
+#elif ENABLE_OPTICALFLOW_TELEMETRY && !defined(USE_OPTICALFLOW)
+#error "ENABLE_OPTICALFLOW_TELEMETRY requires USE_OPTICALFLOW"
+#endif
+
 #if defined(USE_POSITION_HOLD) && !(defined(USE_GPS) || defined(USE_OPTICALFLOW))
 #error "USE_POSITION_HOLD requires USE_GPS and/or USE_OPTICALFLOW to be defined"
 #endif

@@ -48,6 +48,7 @@ extern "C" {
     #include "flight/pid.h"
     #include "flight/gps_rescue.h"
     #include "flight/imu.h"
+    #include "flight/position_estimator.h"
 
     #include "io/gps.h"
     #include "io/serial.h"
@@ -60,6 +61,8 @@ extern "C" {
     #include "sensors/acceleration.h"
     #include "sensors/barometer.h"
     #include "sensors/compass.h"
+    #include "sensors/opticalflow.h"
+    #include "sensors/rangefinder.h"
 
     #include "msp/msp_serial.h"
 
@@ -76,6 +79,13 @@ extern "C" {
     uint16_t testBatteryVoltage = 0;
     int32_t testAmperage = 0;
     int32_t testmAhDrawn = 0;
+
+    int32_t testRangefinderAltitude = RANGEFINDER_OUT_OF_RANGE;
+    bool testRangefinderHealthy = false;
+    opticalflow_t testOpticalflow;
+    bool testOpticalflowHealthy = false;
+    bool testPositionValidXY = false;
+    uint8_t testPositionXYSources = 0;
 
     serialPort_t *telemetrySharedPort;
 
@@ -356,6 +366,168 @@ TEST(TelemetryCrsfTest, TestFlightMode)
     EXPECT_EQ(crfsCrc(frame, frameLen), frame[7]);
 }
 
+/*
+0x24 Optical flow and rangefinder (provisional)
+uint16_t    Height above ground ( cm ), 0xFFFF = invalid
+uint8_t     Optical flow quality ( percent ), 0xFF = invalid
+int16_t     Optical flow rate X ( mrad/s )
+int16_t     Optical flow rate Y ( mrad/s )
+uint8_t     Flags
+*/
+class TelemetryCrsfFlowRangeTest : public ::testing::Test {
+protected:
+    void SetUp() override
+    {
+        sensorsClear(SENSOR_RANGEFINDER | SENSOR_OPTICALFLOW);
+        testRangefinderAltitude = RANGEFINDER_OUT_OF_RANGE;
+        testRangefinderHealthy = false;
+        memset(&testOpticalflow, 0, sizeof(testOpticalflow));
+        testOpticalflow.quality = OPTICALFLOW_NO_NEW_DATA;
+        testOpticalflowHealthy = false;
+        testPositionValidXY = false;
+        testPositionXYSources = 0;
+    }
+
+    void TearDown() override
+    {
+        sensorsClear(SENSOR_RANGEFINDER | SENSOR_OPTICALFLOW);
+    }
+
+    int getFrame(void)
+    {
+        const int frameLen = getCrsfFrame(frame, CRSF_FRAMETYPE_FLOW_RANGE);
+        EXPECT_EQ(CRSF_FRAME_FLOW_RANGE_PAYLOAD_SIZE + FRAME_HEADER_FOOTER_LEN, frameLen);
+        EXPECT_EQ(CRSF_SYNC_BYTE, frame[0]); // address
+        EXPECT_EQ(10, frame[1]); // length: type + 8 payload bytes + crc
+        EXPECT_EQ(0x24, frame[2]); // type
+        EXPECT_EQ(crfsCrc(frame, frameLen), frame[11]);
+        return frameLen;
+    }
+
+    uint16_t height(void) { return frame[3] << 8 | frame[4]; }
+    uint8_t quality(void) { return frame[5]; }
+    int16_t flowRateX(void) { return frame[6] << 8 | frame[7]; }
+    int16_t flowRateY(void) { return frame[8] << 8 | frame[9]; }
+    uint8_t flags(void) { return frame[10]; }
+
+    void setHealthyFlow(int16_t flowQuality, float rateX, float rateY)
+    {
+        sensorsSet(SENSOR_OPTICALFLOW);
+        testOpticalflowHealthy = true;
+        testOpticalflow.quality = flowQuality;
+        testOpticalflow.processedFlowRates.x = rateX;
+        testOpticalflow.processedFlowRates.y = rateY;
+        testOpticalflow.flowRateValid[0] = true;
+        testOpticalflow.flowRateValid[1] = true;
+    }
+
+    uint8_t frame[CRSF_FRAME_SIZE_MAX];
+};
+
+TEST_F(TelemetryCrsfFlowRangeTest, NoSensorsReportsEverythingInvalid)
+{
+    getFrame();
+    EXPECT_EQ(0xFFFF, height());
+    EXPECT_EQ(0xFF, quality());
+    EXPECT_EQ(0, flowRateX());
+    EXPECT_EQ(0, flowRateY());
+    EXPECT_EQ(0, flags());
+}
+
+TEST_F(TelemetryCrsfFlowRangeTest, ValidReadingsAndSources)
+{
+    sensorsSet(SENSOR_RANGEFINDER);
+    testRangefinderHealthy = true;
+    testRangefinderAltitude = 123;
+    setHealthyFlow(87, 0.5f, -1.234f);
+    testPositionValidXY = true;
+    testPositionXYSources = BIT(POS_EST_XY_SOURCE_GPS) | BIT(POS_EST_XY_SOURCE_OPTICALFLOW);
+
+    getFrame();
+    EXPECT_EQ(123, height());
+    EXPECT_EQ(87, quality());
+    EXPECT_EQ(500, flowRateX());
+    EXPECT_EQ(-1234, flowRateY());
+    EXPECT_EQ(CRSF_FLOW_RANGE_FLAG_HEIGHT_VALID | CRSF_FLOW_RANGE_FLAG_FLOW_VALID | CRSF_FLOW_RANGE_FLAG_XY_VALID
+              | CRSF_FLOW_RANGE_FLAG_XY_GPS | CRSF_FLOW_RANGE_FLAG_XY_FLOW, flags());
+    EXPECT_EQ(0x1F, flags());
+
+    // flow only
+    testPositionXYSources = BIT(POS_EST_XY_SOURCE_OPTICALFLOW);
+    getFrame();
+    EXPECT_EQ(CRSF_FLOW_RANGE_FLAG_HEIGHT_VALID | CRSF_FLOW_RANGE_FLAG_FLOW_VALID | CRSF_FLOW_RANGE_FLAG_XY_VALID
+              | CRSF_FLOW_RANGE_FLAG_XY_FLOW, flags());
+
+    // estimate still valid, but no source fused at the moment
+    testPositionXYSources = 0;
+    getFrame();
+    EXPECT_EQ(CRSF_FLOW_RANGE_FLAG_HEIGHT_VALID | CRSF_FLOW_RANGE_FLAG_FLOW_VALID | CRSF_FLOW_RANGE_FLAG_XY_VALID, flags());
+}
+
+TEST_F(TelemetryCrsfFlowRangeTest, RangefinderOutOfRangeOrUnhealthyIsInvalid)
+{
+    sensorsSet(SENSOR_RANGEFINDER);
+    testRangefinderHealthy = true;
+    testRangefinderAltitude = RANGEFINDER_OUT_OF_RANGE;
+    getFrame();
+    EXPECT_EQ(0xFFFF, height());
+    EXPECT_EQ(0, flags() & CRSF_FLOW_RANGE_FLAG_HEIGHT_VALID);
+
+    // a stale last reading must not be reported once the sensor times out
+    testRangefinderAltitude = 250;
+    testRangefinderHealthy = false;
+    getFrame();
+    EXPECT_EQ(0xFFFF, height());
+    EXPECT_EQ(0, flags() & CRSF_FLOW_RANGE_FLAG_HEIGHT_VALID);
+
+    testRangefinderHealthy = true;
+    getFrame();
+    EXPECT_EQ(250, height());
+    EXPECT_EQ(CRSF_FLOW_RANGE_FLAG_HEIGHT_VALID, flags() & CRSF_FLOW_RANGE_FLAG_HEIGHT_VALID);
+
+    // a reading never collides with the invalid marker
+    testRangefinderAltitude = 70000;
+    getFrame();
+    EXPECT_EQ(0xFFFE, height());
+}
+
+TEST_F(TelemetryCrsfFlowRangeTest, FlowInvalidStates)
+{
+    // out of range: no quality, no rates
+    setHealthyFlow(OPTICALFLOW_OUT_OF_RANGE, 0.5f, 0.5f);
+    getFrame();
+    EXPECT_EQ(0xFF, quality());
+    EXPECT_EQ(0, flowRateX());
+    EXPECT_EQ(0, flowRateY());
+    EXPECT_EQ(0, flags() & CRSF_FLOW_RANGE_FLAG_FLOW_VALID);
+
+    // one axis could not be compensated: quality is still reported, the rates are not
+    setHealthyFlow(40, 0.5f, 0.5f);
+    testOpticalflow.flowRateValid[1] = false;
+    getFrame();
+    EXPECT_EQ(40, quality());
+    EXPECT_EQ(0, flowRateX());
+    EXPECT_EQ(0, flowRateY());
+    EXPECT_EQ(0, flags() & CRSF_FLOW_RANGE_FLAG_FLOW_VALID);
+
+    // sensor timed out: nothing is reported, even though the last sample looked good
+    setHealthyFlow(90, 0.5f, 0.5f);
+    testOpticalflowHealthy = false;
+    getFrame();
+    EXPECT_EQ(0xFF, quality());
+    EXPECT_EQ(0, flags() & CRSF_FLOW_RANGE_FLAG_FLOW_VALID);
+}
+
+TEST_F(TelemetryCrsfFlowRangeTest, FlowRatesSaturate)
+{
+    setHealthyFlow(100, 40.0f, -40.0f);
+    getFrame();
+    EXPECT_EQ(100, quality());
+    EXPECT_EQ(INT16_MAX, flowRateX());
+    EXPECT_EQ(INT16_MIN, flowRateY());
+    EXPECT_EQ(CRSF_FLOW_RANGE_FLAG_FLOW_VALID, flags());
+}
+
 // STUBS
 
 extern "C" {
@@ -448,4 +620,11 @@ bool isAmperageConfigured(void) { return true; }
 timeUs_t rxFrameTimeUs(void) { return 0; }
 bool IS_RC_MODE_ACTIVE(boxId_e) { return false; }
 bool gpsRescueIsConfigured(void) { return false; }
+
+int32_t rangefinderGetLatestAltitude(void) { return testRangefinderAltitude; }
+bool rangefinderIsHealthy(void) { return testRangefinderHealthy; }
+bool isOpticalflowHealthy(void) { return testOpticalflowHealthy; }
+const opticalflow_t *getOpticalFlowData(void) { return &testOpticalflow; }
+bool positionEstimatorIsValidXY(void) { return testPositionValidXY; }
+uint8_t positionEstimatorGetXYSources(void) { return testPositionXYSources; }
 }

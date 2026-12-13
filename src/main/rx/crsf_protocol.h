@@ -61,6 +61,8 @@ typedef enum {
     CRSF_FRAMETYPE_LINK_STATISTICS_TX = 0x1D,
     CRSF_FRAMETYPE_ATTITUDE = 0x1E,
     CRSF_FRAMETYPE_FLIGHT_MODE = 0x21,
+    // Not in the CRSF specification: a provisional ID from the unused range, until TBS assigns one
+    CRSF_FRAMETYPE_FLOW_RANGE = 0x24,
     // Extended Header Frames, range: 0x28 to 0x96
     CRSF_FRAMETYPE_DEVICE_PING = 0x28,
     CRSF_FRAMETYPE_DEVICE_INFO = 0x29,
@@ -118,6 +120,21 @@ enum {
     CRSF_FRAME_BARO_PAYLOAD_SIZE = 8,
     CRSF_FRAME_MAG_PAYLOAD_SIZE = 6,
     CRSF_FRAME_ACCGYRO_PAYLOAD_SIZE = 18,
+    CRSF_FRAME_FLOW_RANGE_PAYLOAD_SIZE = 8,
+};
+
+// CRSF_FRAMETYPE_FLOW_RANGE: values and flags
+enum {
+    CRSF_FLOW_RANGE_HEIGHT_INVALID = 0xFFFF,
+    CRSF_FLOW_RANGE_QUALITY_INVALID = 0xFF,
+};
+
+enum {
+    CRSF_FLOW_RANGE_FLAG_HEIGHT_VALID = 1 << 0,  // height above ground is a valid reading
+    CRSF_FLOW_RANGE_FLAG_FLOW_VALID = 1 << 1,    // flow rates are a valid sample
+    CRSF_FLOW_RANGE_FLAG_XY_VALID = 1 << 2,      // position estimate XY is valid
+    CRSF_FLOW_RANGE_FLAG_XY_GPS = 1 << 3,        // GPS is fused into position estimate XY
+    CRSF_FLOW_RANGE_FLAG_XY_FLOW = 1 << 4,       // optical flow is fused into position estimate XY
 };
 
 enum {

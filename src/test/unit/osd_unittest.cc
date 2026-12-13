@@ -47,6 +47,7 @@ extern "C" {
     #include "flight/imu.h"
     #include "flight/mixer.h"
     #include "flight/pid.h"
+    #include "flight/position_estimator.h"
 
     #include "io/beeper.h"
     #include "io/gps.h"
@@ -63,6 +64,7 @@ extern "C" {
 
     #include "sensors/acceleration.h"
     #include "sensors/battery.h"
+    #include "sensors/opticalflow.h"
 
     #include "rx/rx.h"
 
@@ -111,6 +113,8 @@ extern "C" {
     int32_t simulationVerticalSpeed;
     uint16_t simulationCoreTemperature;
     bool simulationGpsHealthy;
+    uint8_t simulationXYSources;
+    opticalflow_t simulationOpticalflow;
 }
 
 uint32_t simulationFeatureFlags = FEATURE_GPS;
@@ -846,6 +850,62 @@ TEST_F(OsdTest, TestElementRssi)
 
     // then
     displayPortTestBufferSubstring(8, 1, "%c50", SYM_RSSI);
+}
+
+/*
+ * Tests the position source element: the XY sources the estimator fuses now,
+ * with the optical flow quality when optical flow is one of them.
+ */
+TEST_F(OsdTest, TestElementPositionSource)
+{
+    // given
+    osdElementConfigMutable()->item_pos[OSD_POSITION_SOURCE] = OSD_POS(8, 1) | OSD_PROFILE_1_FLAG;
+    osdAnalyzeActiveElements();
+    simulationOpticalflow.quality = 87;
+
+    // when: nothing fused, for example while disarmed
+    simulationXYSources = 0;
+    displayClearScreen(&testDisplayPort, DISPLAY_CLEAR_WAIT);
+    osdRefresh();
+
+    // then
+    displayPortTestBufferSubstring(8, 1, "POS --");
+
+    // when
+    simulationXYSources = BIT(POS_EST_XY_SOURCE_GPS);
+    displayClearScreen(&testDisplayPort, DISPLAY_CLEAR_WAIT);
+    osdRefresh();
+
+    // then
+    displayPortTestBufferSubstring(8, 1, "GPS");
+
+    // when
+    simulationXYSources = BIT(POS_EST_XY_SOURCE_OPTICALFLOW);
+    displayClearScreen(&testDisplayPort, DISPLAY_CLEAR_WAIT);
+    osdRefresh();
+
+    // then
+    displayPortTestBufferSubstring(8, 1, "FLOW 87%%");
+
+    // when
+    simulationXYSources = BIT(POS_EST_XY_SOURCE_GPS) | BIT(POS_EST_XY_SOURCE_OPTICALFLOW);
+    displayClearScreen(&testDisplayPort, DISPLAY_CLEAR_WAIT);
+    osdRefresh();
+
+    // then
+    displayPortTestBufferSubstring(8, 1, "G+F 87%%");
+
+    // when: still fused within the source window, but the latest sample has no quality
+    simulationOpticalflow.quality = OPTICALFLOW_OUT_OF_RANGE;
+    displayClearScreen(&testDisplayPort, DISPLAY_CLEAR_WAIT);
+    osdRefresh();
+
+    // then
+    displayPortTestBufferSubstring(8, 1, "G+F --%%");
+
+    simulationXYSources = 0;
+    osdElementConfigMutable()->item_pos[OSD_POSITION_SOURCE] = 0;
+    osdAnalyzeActiveElements();
 }
 
 /*
@@ -1721,4 +1781,6 @@ extern "C" {
     void schedulerIgnoreTaskExecTime(void) { }
     bool schedulerGetIgnoreTaskExecTime() { return false; }
     void schedulerSetNextStateTime(timeDelta_t) {}
+    uint8_t positionEstimatorGetXYSources(void) { return simulationXYSources; }
+    const opticalflow_t *getOpticalFlowData(void) { return &simulationOpticalflow; }
 }

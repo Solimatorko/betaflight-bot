@@ -871,6 +871,77 @@ TEST_F(OpticalFlowFusionTest, SensorDelayCompensationScalesWithTheConfiguredDela
     EXPECT_NEAR(at120ms - base, 2.0f * (at60ms - base), 0.5f);
 }
 
+// -- XY source reporting --
+// positionEstimatorGetXYSources() reports the sources that are fused at the moment,
+// for telemetry and the OSD. It must follow the fusion itself, not sensor presence.
+static void stepEstimatorWithFlow(unsigned count)
+{
+    for (unsigned i = 0; i < count; i++) {
+        presentFlowSample(0.0f, 0.0f, true, true);
+        stepEstimator(1);
+    }
+}
+
+TEST_F(OpticalFlowFusionTest, XYSourcesReportsOpticalFlow)
+{
+    stepEstimatorWithFlow(10);
+    ASSERT_TRUE(positionEstimatorIsValidXY());
+    EXPECT_EQ(BIT(POS_EST_XY_SOURCE_OPTICALFLOW), positionEstimatorGetXYSources());
+}
+
+TEST_F(OpticalFlowFusionTest, XYSourcesReportsGpsAndOpticalFlowTogether)
+{
+    enabledSensors |= SENSOR_GPS;
+    stepEstimatorWithFlow(10);
+    EXPECT_EQ(BIT(POS_EST_XY_SOURCE_GPS) | BIT(POS_EST_XY_SOURCE_OPTICALFLOW), positionEstimatorGetXYSources());
+
+}
+
+TEST_F(OpticalFlowFusionTest, XYSourcesDropsFlowBelowQualityMinimum)
+{
+    stepEstimatorWithFlow(10);
+    ASSERT_EQ(BIT(POS_EST_XY_SOURCE_OPTICALFLOW), positionEstimatorGetXYSources());
+
+    // quality at or below opticalflowQualityMin is not fused
+    for (int i = 0; i < 30; i++) {
+        presentFlowSample(0.0f, 0.0f, true, true);
+        testFlow.quality = 20;
+        stepEstimator(1);
+    }
+    EXPECT_EQ(0, positionEstimatorGetXYSources());
+    // the estimate itself coasts until the measurement timeout
+    EXPECT_TRUE(positionEstimatorIsValidXY());
+}
+
+TEST_F(PositionEstimatorTest, XYSourcesReportsGpsAndLapsesBeforeTheTimeout)
+{
+    stepEstimator(10);
+    ASSERT_TRUE(positionEstimatorIsValidXY());
+    EXPECT_EQ(BIT(POS_EST_XY_SOURCE_GPS), positionEstimatorGetXYSources());
+
+    // Fixes stop arriving. The source is no longer reported within a few hundred
+    // milliseconds, while the estimate stays valid until the 2 s timeout.
+    gpsAlwaysHasNewData = false;
+    gpsDataIsNew = false;
+    stepEstimator(30);
+    EXPECT_EQ(0, positionEstimatorGetXYSources());
+    EXPECT_TRUE(positionEstimatorIsValidXY());
+
+    gpsAlwaysHasNewData = true;
+    stepEstimator(1);
+    EXPECT_EQ(BIT(POS_EST_XY_SOURCE_GPS), positionEstimatorGetXYSources());
+}
+
+TEST_F(PositionEstimatorTest, XYSourcesIsEmptyWhileDisarmed)
+{
+    stepEstimator(10);
+    ASSERT_EQ(BIT(POS_EST_XY_SOURCE_GPS), positionEstimatorGetXYSources());
+
+    armingFlags = 0;
+    stepEstimator(1);
+    EXPECT_EQ(0, positionEstimatorGetXYSources());
+}
+
 // Integration counterpart: with the same attitude/thrust, the IMU prediction alone
 // (GPS held at the origin) must drive a positive East velocity estimate.
 TEST_F(PositionEstimatorTest, EastThrustProducesPositiveEastVelocity)

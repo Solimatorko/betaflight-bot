@@ -161,6 +161,7 @@
 #include "flight/flight_plan_nav.h"
 #include "flight/gps_rescue.h"
 #include "flight/position.h"
+#include "flight/position_estimator.h"
 #include "flight/imu.h"
 #include "flight/mixer.h"
 #include "flight/pid.h"
@@ -190,6 +191,7 @@
 #include "sensors/barometer.h"
 #include "sensors/battery.h"
 #include "sensors/sensors.h"
+#include "sensors/opticalflow.h"
 #include "sensors/rangefinder.h"
 #include "sensors/pitot.h"
 
@@ -751,6 +753,31 @@ static void osdElementLidarDist(osdElementParms_t *element)
     }
 }
 #endif
+
+#if ENABLE_OPTICALFLOW_TELEMETRY
+// The horizontal sources that the position estimator fuses now, with the optical
+// flow quality when optical flow is one of them: "GPS", "FLOW 87%", "G+F 87%", or
+// "POS --" when no source is fused (always so while disarmed).
+static void osdElementPositionSource(osdElementParms_t *element)
+{
+    const uint8_t sources = positionEstimatorGetXYSources();
+    const bool gps = sources & BIT(POS_EST_XY_SOURCE_GPS);
+
+    if (sources & BIT(POS_EST_XY_SOURCE_OPTICALFLOW)) {
+        const char *name = gps ? "G+F" : "FLOW";
+        const int quality = getOpticalFlowData()->quality;
+        if (quality >= 0) {
+            tfp_sprintf(element->buff, "%s %d%%", name, quality);
+        } else {
+            tfp_sprintf(element->buff, "%s --%%", name);
+        }
+    } else if (gps) {
+        strcpy(element->buff, "GPS");
+    } else {
+        strcpy(element->buff, "POS --");
+    }
+}
+#endif // ENABLE_OPTICALFLOW_TELEMETRY
 
 #if ENABLE_OSD_CUSTOM_TEXT
 static void osdElementCustomSerialText(osdElementParms_t *element)
@@ -2220,6 +2247,9 @@ static const uint8_t osdElementDisplayOrder[] = {
 #ifdef USE_RANGEFINDER
     OSD_LIDAR_DIST,
 #endif
+#if ENABLE_OPTICALFLOW_TELEMETRY
+    OSD_POSITION_SOURCE,
+#endif
 #if ENABLE_OSD_CUSTOM_TEXT
     OSD_CUSTOM_SERIAL_TEXT,
 #endif
@@ -2386,6 +2416,9 @@ const osdElementDrawFn osdElementDrawFunction[OSD_ITEM_COUNT] = {
 #endif
 #ifdef USE_RANGEFINDER
     [OSD_LIDAR_DIST]              = osdElementLidarDist,
+#endif
+#if ENABLE_OPTICALFLOW_TELEMETRY
+    [OSD_POSITION_SOURCE]         = osdElementPositionSource,
 #endif
 #if ENABLE_OSD_CUSTOM_TEXT
     [OSD_CUSTOM_SERIAL_TEXT]      = osdElementCustomSerialText,

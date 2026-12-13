@@ -56,6 +56,7 @@
 #include "flight/pid.h"
 #include "flight/pos_hold.h"
 #include "flight/position.h"
+#include "flight/position_estimator.h"
 
 #include "io/displayport_crsf.h"
 #include "io/gps.h"
@@ -70,6 +71,8 @@
 #include "sensors/battery.h"
 #include "sensors/barometer.h"
 #include "sensors/compass.h"
+#include "sensors/opticalflow.h"
+#include "sensors/rangefinder.h"
 #include "sensors/sensors.h"
 #include "sensors/acceleration.h"
 #include "sensors/gyro.h"
@@ -521,6 +524,71 @@ static void crsfFrameAltitude(sbuf_t *dst)
 }
 #endif
 
+#if ENABLE_OPTICALFLOW_TELEMETRY
+/*
+0x24 Optical flow and rangefinder (provisional type, see CRSF_FRAMETYPE_FLOW_RANGE)
+Payload:
+uint16_t    Height above ground from the rangefinder, tilt corrected ( cm ), 0xFFFF = no valid reading
+uint8_t     Optical flow quality ( percent ), 0xFF = no valid reading
+int16_t     Optical flow rate X, body frame, body rotation removed ( mrad/s )
+int16_t     Optical flow rate Y, body frame, body rotation removed ( mrad/s )
+uint8_t     Flags ( CRSF_FLOW_RANGE_FLAG_* )
+*/
+static int16_t crsfFlowRateMradS(float rateRadS)
+{
+    return lrintf(constrainf(rateRadS * 1000.0f, INT16_MIN, INT16_MAX));
+}
+
+static void crsfFrameFlowRange(sbuf_t *dst)
+{
+    uint16_t heightCm = CRSF_FLOW_RANGE_HEIGHT_INVALID;
+    uint8_t quality = CRSF_FLOW_RANGE_QUALITY_INVALID;
+    int16_t flowRateX = 0;
+    int16_t flowRateY = 0;
+    uint8_t flags = 0;
+
+    // Negative values are the RANGEFINDER_OUT_OF_RANGE and failure codes
+    const int32_t altitudeCm = rangefinderGetLatestAltitude();
+    if (sensors(SENSOR_RANGEFINDER) && rangefinderIsHealthy() && altitudeCm >= 0) {
+        heightCm = MIN(altitudeCm, CRSF_FLOW_RANGE_HEIGHT_INVALID - 1);
+        flags |= CRSF_FLOW_RANGE_FLAG_HEIGHT_VALID;
+    }
+
+    if (sensors(SENSOR_OPTICALFLOW) && isOpticalflowHealthy()) {
+        const opticalflow_t *flow = getOpticalFlowData();
+        // Negative values are the OPTICALFLOW_OUT_OF_RANGE and failure codes
+        if (flow->quality >= 0) {
+            quality = MIN(flow->quality, 100);
+            if (flow->flowRateValid[0] && flow->flowRateValid[1]) {
+                flowRateX = crsfFlowRateMradS(flow->processedFlowRates.x);
+                flowRateY = crsfFlowRateMradS(flow->processedFlowRates.y);
+                flags |= CRSF_FLOW_RANGE_FLAG_FLOW_VALID;
+            }
+        }
+    }
+
+    if (positionEstimatorIsValidXY()) {
+        flags |= CRSF_FLOW_RANGE_FLAG_XY_VALID;
+    }
+    const uint8_t xySources = positionEstimatorGetXYSources();
+    if (xySources & BIT(POS_EST_XY_SOURCE_GPS)) {
+        flags |= CRSF_FLOW_RANGE_FLAG_XY_GPS;
+    }
+    if (xySources & BIT(POS_EST_XY_SOURCE_OPTICALFLOW)) {
+        flags |= CRSF_FLOW_RANGE_FLAG_XY_FLOW;
+    }
+
+    // use sbufWrite since CRC does not include frame length
+    sbufWriteU8(dst, CRSF_FRAME_FLOW_RANGE_PAYLOAD_SIZE + CRSF_FRAME_LENGTH_TYPE_CRC);
+    sbufWriteU8(dst, CRSF_FRAMETYPE_FLOW_RANGE);
+    sbufWriteU16BigEndian(dst, heightCm);
+    sbufWriteU8(dst, quality);
+    sbufWriteU16BigEndian(dst, flowRateX);
+    sbufWriteU16BigEndian(dst, flowRateY);
+    sbufWriteU8(dst, flags);
+}
+#endif // ENABLE_OPTICALFLOW_TELEMETRY
+
 /*
 0x0B Heartbeat
 Payload:
@@ -949,6 +1017,7 @@ typedef enum {
     CRSF_FRAME_VARIO_SENSOR_INDEX,
     CRSF_FRAME_HEARTBEAT_INDEX,
     CRSF_FRAME_BARO_SENSOR_INDEX,     // raw baro frame for non-V3 builds (must not collide with other indices)
+    CRSF_FRAME_FLOW_RANGE_INDEX,
     CRSF_SCHEDULE_COUNT_MAX
 } crsfFrameTypeIndex_e;
 
@@ -1112,6 +1181,13 @@ static bool processCrsf(uint32_t currentTimeUs, uint32_t crsfLastCycleTime)
         crsfFinalize(dst);
     }
 #endif
+#if ENABLE_OPTICALFLOW_TELEMETRY
+    if (currentSchedule & BIT(CRSF_FRAME_FLOW_RANGE_INDEX)) {
+        crsfInitializeFrame(dst);
+        crsfFrameFlowRange(dst);
+        crsfFinalize(dst);
+    }
+#endif
 #if defined(USE_CRSF_V3)
     if (currentSchedule & BIT(CRSF_FRAME_HEARTBEAT_INDEX)) {
         crsfInitializeFrame(dst);
@@ -1260,6 +1336,11 @@ void initCrsfTelemetry(void)
 #ifdef USE_VARIO
     if ((sensors(SENSOR_BARO) || featureIsEnabled(FEATURE_GPS)) && telemetryIsSensorEnabled(SENSOR_VARIO)) {
         crsfSchedule[index++] = BIT(CRSF_FRAME_VARIO_SENSOR_INDEX);
+    }
+#endif
+#if ENABLE_OPTICALFLOW_TELEMETRY
+    if (sensors(SENSOR_RANGEFINDER) || sensors(SENSOR_OPTICALFLOW)) {
+        crsfSchedule[index++] = BIT(CRSF_FRAME_FLOW_RANGE_INDEX);
     }
 #endif
 
@@ -1517,6 +1598,11 @@ int getCrsfFrame(uint8_t *frame, crsfFrameType_e frameType)
 #if defined(USE_VARIO)
     case CRSF_FRAMETYPE_VARIO_SENSOR:
         crsfFrameVarioSensor(sbuf);
+        break;
+#endif
+#if ENABLE_OPTICALFLOW_TELEMETRY
+    case CRSF_FRAMETYPE_FLOW_RANGE:
+        crsfFrameFlowRange(sbuf);
         break;
 #endif
 #if defined(USE_MSP_OVER_TELEMETRY)

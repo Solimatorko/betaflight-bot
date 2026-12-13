@@ -64,6 +64,14 @@ typedef enum {
     POS_EST_CONSUMER_COUNT
 } positionEstimatorConsumer_e;
 
+// Horizontal measurement sources. positionEstimatorGetXYSources() returns
+// BIT(source) for each one that is fused into the XY estimate at the moment.
+typedef enum {
+    POS_EST_XY_SOURCE_GPS = 0,
+    POS_EST_XY_SOURCE_OPTICALFLOW,
+    POS_EST_XY_SOURCE_COUNT
+} positionEstimatorXYSource_e;
+
 void positionEstimatorInit(void);
 void positionEstimatorUpdate(void);
 
@@ -85,6 +93,11 @@ float positionEstimatorGetVerticalVelocity(void);
 float positionEstimatorGetVerticalAcceleration(void);
 bool positionEstimatorIsValidXY(void);
 bool positionEstimatorIsValidZ(void);
+#if ENABLE_OPTICALFLOW_TELEMETRY
+// Bitmask of BIT(positionEstimatorXYSource_e) for the sources fused into XY
+// recently. Zero while XY fusion is off (for example while disarmed).
+uint8_t positionEstimatorGetXYSources(void);
+#endif
 float positionEstimatorGetTrustXY(void);
 float positionEstimatorGetTrustZ(void);
 // True when GPS has a fix and is not excluded by positionSource config.

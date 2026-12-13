@@ -21,6 +21,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 #include <math.h>
 
 #include "platform.h"
@@ -29,6 +30,7 @@
 #include "build/debug.h"
 
 #include "common/maths.h"
+#include "common/utils.h"
 #include "common/vector.h"
 
 #include "drivers/time.h"
@@ -127,6 +129,15 @@
 
 // Timeout: if no measurement for this long, mark invalid
 #define MEASUREMENT_TIMEOUT_US  2000000  // 2 seconds
+
+#if ENABLE_OPTICALFLOW_TELEMETRY
+// A horizontal source counts as in use while it has been fused within this window.
+// Each source is fused on every estimator step inside its own sample interval, and
+// that interval is at most 100 ms for optical flow and one fix period for GPS, so a
+// healthy source never leaves the window. It reports a lost source well before
+// MEASUREMENT_TIMEOUT_US makes the whole XY estimate invalid.
+#define XY_SOURCE_ACTIVE_US     250000   // 250 ms
+#endif
 
 #define RANGEFINDER_MIN_ALT_CM  10
 
@@ -432,6 +443,10 @@ static positionEstimate3d_t estimate;
 static bool xyEnabled = false;
 static float qJerkXY = Q_JERK_XY;
 static timeUs_t lastXYMeasurementUs = 0;
+#if ENABLE_OPTICALFLOW_TELEMETRY
+static timeUs_t lastXYSourceUs[POS_EST_XY_SOURCE_COUNT];
+static uint8_t xySourceMask = 0;
+#endif
 static timeUs_t lastZMeasurementUs = 0;
 static unsigned debugAxis; // 0 for East, 1 for North; selected by gyro_filter_debug_axis
 
@@ -522,6 +537,10 @@ void positionEstimatorInit(void)
 
     xyEnabled = false;
     lastXYMeasurementUs = 0;
+#if ENABLE_OPTICALFLOW_TELEMETRY
+    memset(lastXYSourceUs, 0, sizeof(lastXYSourceUs));
+    xySourceMask = 0;
+#endif
     lastZMeasurementUs = 0;
     pendingUpdateMask = 0;
     debugAxis = (gyroConfig()->gyro_filter_debug_axis == FD_PITCH) ? 1 : 0; //  0 for East, 1 for North
@@ -591,6 +610,17 @@ static bool xyMeasurementsStale(timeUs_t nowUs)
            cmpTimeUs(nowUs, lastXYMeasurementUs) >= MEASUREMENT_TIMEOUT_US;
 }
 
+// Record that a source has just been fused into the horizontal state.
+MAYBE_UNUSED static void markXYMeasurement(positionEstimatorXYSource_e source, timeUs_t nowUs)
+{
+    lastXYMeasurementUs = nowUs;
+#if ENABLE_OPTICALFLOW_TELEMETRY
+    lastXYSourceUs[source] = nowUs;
+#else
+    UNUSED(source);
+#endif
+}
+
 void positionEstimatorEnableXY(bool enable)
 {
     if (enable && !xyEnabled) {
@@ -603,6 +633,9 @@ void positionEstimatorEnableXY(bool enable)
         estimate.acceleration.v[ENU_E] = 0.0f;
         estimate.acceleration.v[ENU_N] = 0.0f;
         lastXYMeasurementUs = 0;
+#if ENABLE_OPTICALFLOW_TELEMETRY
+        memset(lastXYSourceUs, 0, sizeof(lastXYSourceUs));
+#endif
         estimate.isValidXY = false;
 #ifdef USE_GPS
         // Clear before recapture: a stale origin from a prior XY session must
@@ -820,7 +853,7 @@ static void feedGPSMeasurements(timeUs_t nowUs)
         kalmanUpdatePosition(&kfEast, gpsDistCm.v[EF_EAST], rGpsPos);
         kalmanUpdatePosition(&kfNorth, gpsDistCm.v[EF_NORTH], rGpsPos);
 
-        lastXYMeasurementUs = nowUs;
+        markXYMeasurement(POS_EST_XY_SOURCE_GPS, nowUs);
     }
 
     // Z velocity and altitude measurements
@@ -1269,7 +1302,7 @@ static void feedOpticalFlowMeasurements(timeUs_t nowUs)
     DEBUG_SET(DEBUG_VELOCITY_EST, 2, lrintf(velEastNow));  //!< Flow Velocity East [unit:cm/s]
     DEBUG_SET(DEBUG_VELOCITY_EST, 3, lrintf(velNorthNow));  //!< Flow Velocity North [unit:cm/s]
 
-    lastXYMeasurementUs = nowUs;
+    markXYMeasurement(POS_EST_XY_SOURCE_OPTICALFLOW, nowUs);
 #else
     UNUSED(nowUs);
 #endif
@@ -1393,6 +1426,14 @@ void positionEstimatorUpdate(void)
     } else {
         estimate.isValidXY = false;
     }
+#if ENABLE_OPTICALFLOW_TELEMETRY
+    xySourceMask = 0;
+    for (unsigned i = 0; xyEnabled && i < POS_EST_XY_SOURCE_COUNT; i++) {
+        if (lastXYSourceUs[i] > 0 && cmpTimeUs(nowUs, lastXYSourceUs[i]) < XY_SOURCE_ACTIVE_US) {
+            xySourceMask |= BIT(i);
+        }
+    }
+#endif
     estimate.isValidZ = (lastZMeasurementUs > 0) &&
                         (cmpTimeUs(nowUs, lastZMeasurementUs) < MEASUREMENT_TIMEOUT_US);
 
@@ -1445,6 +1486,13 @@ bool positionEstimatorIsValidZ(void)
 {
     return estimate.isValidZ;
 }
+
+#if ENABLE_OPTICALFLOW_TELEMETRY
+uint8_t positionEstimatorGetXYSources(void)
+{
+    return xySourceMask;
+}
+#endif
 
 float positionEstimatorGetTrustZ(void)
 {
@@ -1517,6 +1565,10 @@ void positionEstimatorResetXY(void)
 {
     resetXYFilterState();
     lastXYMeasurementUs = 0;
+#if ENABLE_OPTICALFLOW_TELEMETRY
+    memset(lastXYSourceUs, 0, sizeof(lastXYSourceUs));
+    xySourceMask = 0;
+#endif
 #ifdef USE_GPS
     gpsArmLocationSet = false;
     if (sensors(SENSOR_GPS) && STATE(GPS_FIX)) {
