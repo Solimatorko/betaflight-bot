@@ -1,0 +1,129 @@
+# Cinelog30 V3 firmware: official Betaflight release + our commits
+# (CRSF optical flow telemetry, OSD position source, rangefinder icon).
+#
+# build: on every push to cinelog30* branches (or by hand), builds the
+#        GEPRC_F722_AIO hex and publishes it as a pre-release.
+# sync:  weekly (the schedule only runs when cinelog30 is the default branch)
+#        or by hand: when betaflight/betaflight has a newer stable release
+#        tag, rebases our commits onto it, pushes cinelog30-<tag> and starts
+#        a build. On conflicts it opens an issue instead.
+name: Cinelog30 firmware
+
+on:
+  push:
+    branches: ['cinelog30', 'cinelog30-*']
+  workflow_dispatch:
+    inputs:
+      job:
+        description: 'build or sync'
+        default: build
+        type: choice
+        options: [build, sync]
+  schedule:
+    - cron: '17 5 * * 1'
+
+permissions:
+  contents: write
+  issues: write
+  actions: write
+
+env:
+  TARGET: GEPRC_F722_AIO
+  UPSTREAM: https://github.com/betaflight/betaflight.git
+
+jobs:
+  build:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.job == 'build')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch upstream release tags
+        run: git fetch --no-tags "$UPSTREAM" '+refs/tags/20*:refs/tags/20*'
+
+      - name: Cache toolchain
+        uses: actions/cache@v4
+        with:
+          path: tools
+          key: arm-sdk-${{ hashFiles('mk/tools.mk') }}
+
+      - name: Install toolchain
+        run: make arm_sdk_install
+
+      - name: Build
+        run: make "$TARGET" -j"$(nproc)"
+
+      - name: Name the hex
+        id: name
+        run: |
+          base=$(git describe --tags --abbrev=0 --match '20[0-9][0-9].*')
+          sha=$(git rev-parse --short HEAD)
+          file="betaflight_${base}-cinelog30-${sha}_${TARGET}.hex"
+          cp obj/betaflight_*_"${TARGET}".hex "$file"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+          echo "tag=cinelog30-${base}-${sha}" >> "$GITHUB_OUTPUT"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.name.outputs.tag }}
+          path: ${{ steps.name.outputs.file }}
+
+      - name: Publish pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ steps.name.outputs.base }}
+          TAG: ${{ steps.name.outputs.tag }}
+          FILE: ${{ steps.name.outputs.file }}
+        run: |
+          {
+            echo "Betaflight $BASE for $TARGET with the Cinelog30 commits:"
+            git log --format='- %s' "$BASE"..HEAD
+            echo
+            echo "Test build. Flash with app.betaflight.com (Load Firmware [Local]); unplug the GPS if the FC does not enter DFU. Back up the config first (diff all)."
+          } > notes.md
+          gh release create "$TAG" "$FILE" --target "$GITHUB_SHA" --prerelease \
+            --title "Cinelog30 - Betaflight $BASE + flow telemetry ($GITHUB_REF_NAME)" \
+            --notes-file notes.md
+
+  sync:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.job == 'sync')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cinelog30
+          fetch-depth: 0
+
+      - name: Rebase onto the newest Betaflight release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --no-tags "$UPSTREAM" '+refs/tags/20*:refs/tags/20*'
+          base=$(git describe --tags --abbrev=0 --match '20[0-9][0-9].*')
+          latest=$(git tag -l '20*' | grep -E '^[0-9]{4}\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          echo "base=$base latest=$latest"
+          newest=$(printf '%s\n%s\n' "$base" "$latest" | sort -V | tail -1)
+          if [ "$newest" = "$base" ]; then
+            echo "Up to date."; exit 0
+          fi
+          branch="cinelog30-$latest"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "$branch already exists."; exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git rebase --onto "$latest" "$base" cinelog30; then
+            git push origin "HEAD:refs/heads/$branch"
+            gh workflow run cinelog30.yml --ref "$branch" -f job=build
+            printf '%s\n' "Our commits rebased cleanly from $base onto $latest. A build has started; the hex will be in Releases." \
+              "Test it on the bench, then fast-forward cinelog30 to $branch." > body.md
+            gh issue create --title "Betaflight $latest: branch $branch is ready" --body-file body.md
+          else
+            { echo "Rebasing the Cinelog30 commits from $base onto $latest stopped on conflicts in:"
+              git diff --name-only --diff-filter=U | sed 's/^/- /'; } > body.md
+            git rebase --abort
+            gh issue create --title "Betaflight $latest: rebase needs manual work" --body-file body.md
+          fi
