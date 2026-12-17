@@ -43,14 +43,17 @@ jobs:
       - name: Fetch upstream release tags
         run: git fetch --no-tags "$UPSTREAM" '+refs/tags/20*:refs/tags/20*'
 
+      - name: Init config submodule
+        run: git submodule update --init -- src/config
+
       - name: Cache toolchain
         uses: actions/cache@v4
         with:
           path: tools
-          key: arm-sdk-${{ hashFiles('mk/tools.mk') }}
+          key: arm-sdk-${{ runner.os }}-${{ hashFiles('mk/tools.mk') }}
 
       - name: Install toolchain
-        run: make arm_sdk_install
+        run: make SDK=arm platform-tools-install
 
       - name: Build
         run: make "$TARGET" -j"$(nproc)"
