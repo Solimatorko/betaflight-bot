@@ -28,7 +28,7 @@ permissions:
   actions: write
 
 env:
-  TARGET: GEPRC_F722_AIO
+  FC_TARGET: GEPRC_F722_AIO
   UPSTREAM: https://github.com/betaflight/betaflight.git
 
 jobs:
@@ -56,15 +56,15 @@ jobs:
         run: make SDK=arm platform-tools-install
 
       - name: Build
-        run: make "$TARGET" -j"$(nproc)"
+        run: make "$FC_TARGET" -j"$(nproc)"
 
       - name: Name the hex
         id: name
         run: |
           base=$(git describe --tags --abbrev=0 --match '20[0-9][0-9].*')
           sha=$(git rev-parse --short HEAD)
-          file="betaflight_${base}-cinelog30-${sha}_${TARGET}.hex"
-          cp obj/betaflight_*_"${TARGET}".hex "$file"
+          file="betaflight_${base}-cinelog30-${sha}_${FC_TARGET}.hex"
+          cp obj/betaflight_*_"${FC_TARGET}".hex "$file"
           echo "file=$file" >> "$GITHUB_OUTPUT"
           echo "tag=cinelog30-${base}-${sha}" >> "$GITHUB_OUTPUT"
           echo "base=$base" >> "$GITHUB_OUTPUT"
@@ -82,7 +82,7 @@ jobs:
           FILE: ${{ steps.name.outputs.file }}
         run: |
           {
-            echo "Betaflight $BASE for $TARGET with the Cinelog30 commits:"
+            echo "Betaflight $BASE for $FC_TARGET with the Cinelog30 commits:"
             git log --format='- %s' "$BASE"..HEAD
             echo
             echo "Test build. Flash with app.betaflight.com (Load Firmware [Local]); unplug the GPS if the FC does not enter DFU. Back up the config first (diff all)."
