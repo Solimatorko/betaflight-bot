@@ -743,13 +743,13 @@ static void osdElementLidarDist(osdElementParms_t *element)
 {
     int16_t dist = rangefinderGetLatestAltitude();
 
+    // Height above ground from the rangefinder in metres, after an up/down
+    // arrow pair (vertical distance icon): "1.25m". Out of range shows "---".
+    element->buff[0] = SYM_ARROW_SMALL_UP;
     if (dist > 0) {
-
-        tfp_sprintf(element->buff, "RF:%3d", dist);
-
+        osdPrintFloat(element->buff + 1, SYM_ARROW_SMALL_DOWN, dist / 100.0f, "", 2, true, SYM_M);
     } else {
-
-        tfp_sprintf(element->buff, "RF:---");
+        tfp_sprintf(element->buff + 1, "%c---%c", SYM_ARROW_SMALL_DOWN, SYM_M);
     }
 }
 #endif
