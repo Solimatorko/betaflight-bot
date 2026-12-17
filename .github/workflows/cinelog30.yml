@@ -56,7 +56,11 @@ jobs:
         run: make SDK=arm platform-tools-install
 
       - name: Build
-        run: make "$FC_TARGET" -j"$(nproc)"
+        run: |
+          # Our commits sit on top of the release tag, so the Makefile would read
+          # patch level 0 (2026.12.0); take it from the tag we are based on.
+          base=$(git describe --tags --abbrev=0 --match '20[0-9][0-9].*')
+          make "$FC_TARGET" FC_VERSION_PATCH_LEVEL="${base##*.}" -j"$(nproc)"
 
       - name: Name the hex
         id: name

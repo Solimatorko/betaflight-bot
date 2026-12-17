@@ -26,6 +26,7 @@
 #ifdef USE_RANGEFINDER_MT
 
 #include "build/build_config.h"
+#include "build/debug.h"
 
 #include "common/utils.h"
 
@@ -439,6 +440,7 @@ static void mtOpticalflowPublish(void) {
         opticalflowSensorData.flowRate.x = (float)flowSumX / flowFrames / MT_FLOW_CM_S_PER_RAD_S;
         opticalflowSensorData.flowRate.y = (float)flowSumY / flowFrames / MT_FLOW_CM_S_PER_RAD_S;
         opticalflowSensorData.quality    = (flowQualitySum / flowFrames) * 100 / 255;
+        DEBUG_SET(DEBUG_FLOW_FUSION, 0, flowQualitySum / flowFrames);  //!< Raw module flow_quality, window mean [unit:0-255 as sent]
     } else {
         opticalflowSensorData.flowRate.x = 0;
         opticalflowSensorData.flowRate.y = 0;
